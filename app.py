@@ -73,8 +73,10 @@ def show(df: pd.DataFrame, money=()):
     for c in d.columns:
         if c in DATES:
             d[c] = pd.to_datetime(d[c], errors="coerce").dt.strftime("%d/%m/%Y")
-    st.dataframe(d, hide_index=True, width="stretch",
-                 column_config={k: v for k, v in money_cfg(money).items() if k in d.columns})
+    for c in money:
+        if c in d.columns:
+            d[c] = d[c].map(brl)
+    st.dataframe(d, hide_index=True, width="stretch")
 
 
 def flash(msg: str):
@@ -120,10 +122,12 @@ def tabela_acoes(df: pd.DataFrame, key: str, id_col: str, acoes=("ver", "edit", 
     for c in v.columns:
         if c in DATES:
             v[c] = pd.to_datetime(v[c], errors="coerce").dt.strftime("%d/%m/%Y")
+    for c in money:
+        if c in v.columns:
+            v[c] = v[c].map(brl)
     v.insert(0, "Ação", SEM_ACAO)
     cfg = {"Ação": st.column_config.SelectboxColumn("Ação", options=[SEM_ACAO] + [ROTULOS[a] for a in acoes],
-                                                     required=True, width="medium"),
-           **{k: x for k, x in money_cfg(money).items() if k in v.columns}}
+                                                     required=True, width="medium")}
     edkey = f"{key}_ed_{st.session_state.get(f'{key}_ver', 0)}_{hash(tuple(d[id_col]))}"
     st.data_editor(v, key=edkey, hide_index=True, width="stretch", num_rows="fixed",
                    disabled=[c for c in v.columns if c != "Ação"], column_config=cfg)
@@ -135,6 +139,15 @@ def tabela_acoes(df: pd.DataFrame, key: str, id_col: str, acoes=("ver", "edit", 
     pos, rot = escolhidas[-1]  # a última ação escolhida
     inv = {x: k for k, x in ROTULOS.items()}
     return inv[rot], d.loc[pos, id_col]
+
+
+def info_box(campos, por_linha=3):
+    """Quadro somente leitura com pares (rótulo, valor)."""
+    with st.container(border=True):
+        for i in range(0, len(campos), por_linha):
+            linha = campos[i:i + por_linha]
+            for col, (rotulo, valor) in zip(st.columns(por_linha), linha):
+                col.markdown(f":gray[{rotulo}]  \n**{valor if str(valor).strip() else '—'}**")
 
 
 def topo_painel(titulo: str, key: str):
@@ -367,12 +380,19 @@ def page_atas():
 
 # ----------------------------------------------------------------------------- tabela de quantidades
 def qty_table(base: pd.DataFrame, qty_col: str, key: str, label: str) -> pd.DataFrame:
-    return st.data_editor(
-        base, key=key, hide_index=True, width="stretch",
-        disabled=[c for c in base.columns if c != qty_col],
-        column_config={qty_col: st.column_config.NumberColumn(label, min_value=0, step=1, format="%d"),
-                       "valor_unitario": st.column_config.NumberColumn("valor_unitario", format="R$ %.2f"),
-                       "saldo_valor": st.column_config.NumberColumn("saldo_valor", format="R$ %.2f")})
+    d, ordem = base.copy(), []
+    rotulos = {"valor_unitario": "valor_unitario (R$)", "saldo_valor": "saldo_valor (R$)"}
+    for c in base.columns:
+        if c in rotulos:
+            d[rotulos[c]] = base[c].map(brl)  # texto formatado; a coluna numérica fica oculta
+            ordem.append(rotulos[c])
+        else:
+            ordem.append(c)
+    ed = st.data_editor(
+        d, key=key, hide_index=True, width="stretch", column_order=ordem,
+        disabled=[c for c in d.columns if c != qty_col],
+        column_config={qty_col: st.column_config.NumberColumn(label, min_value=0, step=1, format="%d")})
+    return ed[list(base.columns)]
 
 
 # ----------------------------------------------------------------------------- EMPENHOS
@@ -401,6 +421,12 @@ def empenho_form(prefix, ini=None, cur=None):
                          format="DD/MM/YYYY", key=f"{prefix}_data")
 
     itens = atas[atas["ata_numero"] == ata].reset_index(drop=True)
+    d0 = itens.iloc[0]
+    valor_ata = float(itens["valor_decreto"].sum())
+    empenhado_ata = float(emp.loc[emp["ata_numero"] == ata, "valor_empenhado"].sum())
+    info_box([("Cota", d0["cota"]), ("Validade", fmt_d(d0["validade"])), ("Status", d0["status"]),
+              ("Objeto", d0["objeto"]), ("Valor da ata", brl(valor_ata)),
+              ("Saldo a empenhar da ata", brl(valor_ata - empenhado_ata))])
     ja = emp[(emp["ata_numero"] == ata) & (emp["numero_empenho"] != ini.get("numero_empenho", ""))] \
         .groupby("codigo")["quantidade_empenhada"].sum()
     base = pd.DataFrame({
@@ -524,9 +550,14 @@ def uso_form(prefix, ini=None, cur=None):
     itens = emp[emp["numero_empenho"] == num].reset_index(drop=True)
     ata = itens.loc[0, "ata_numero"]
     forn = atas.loc[atas["ata_numero"] == ata, "fornecedor"].iloc[0] if (atas["ata_numero"] == ata).any() else "—"
-    c3, c4 = st.columns(2)
-    c3.text_input("Ata", ata, disabled=True, key=f"{prefix}_{num}_ata")
-    c4.text_input("Fornecedor", forn, disabled=True, key=f"{prefix}_{num}_forn")
+    da = atas[atas["ata_numero"] == ata]
+    da = da.iloc[0] if not da.empty else None
+    info_box([("Nº da ata", ata), ("Validade da ata", fmt_d(da["validade"]) if da is not None else "—"),
+              ("Cota", da["cota"] if da is not None else "—"),
+              ("Processo da ata", da["processo"] if da is not None else "—"),
+              ("Valor do empenho", brl(float(itens["valor_empenhado"].sum()))),
+              ("Processo do empenho", itens.loc[0, "processo"]),
+              ("Fornecedor", forn)])
 
     ja = uso[(uso["numero_empenho"] == num) & (uso["uso_id"] != ini.get("uso_id", ""))] \
         .groupby("codigo")["quantidade_utilizada"].sum()
